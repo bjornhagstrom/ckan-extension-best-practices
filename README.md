@@ -28,6 +28,7 @@ Maintained by Björn Hagström.
 - [Redis keys include the site id](#redis-keys-include-the-site-id)
 - [Prefix template helpers; load JavaScript through webassets](#prefix-template-helpers-load-javascript-through-webassets)
 - [CSRF on your own forms](#csrf-on-your-own-forms)
+- [Lists of what a user may edit follow `package_update`, and never show more than they may read](#lists-of-what-a-user-may-edit-follow-package_update-and-never-show-more-than-they-may-read)
 - [Tests: CKAN's fixtures, on every version you claim](#tests-ckans-fixtures-on-every-version-you-claim)
 - [CI and release](#ci-and-release)
 - [Version facts](#version-facts)
@@ -320,6 +321,33 @@ test config turns CSRF off from 2.11.7 and in 2.12
 turn it back on. A module-level `pytest.mark.ckan_config("WTF_CSRF_ENABLED", "true")` does that on 2.10, 2.11
 and 2.12; to test a site that turned it off, `monkeypatch.setitem(app.flask_app.config, "WTF_CSRF_ENABLED", False)`.
 
+## Lists of what a user may edit follow `package_update`, and never show more than they may read
+
+A page that lists "the datasets you can fix" (a work list, a bulk editor, a migration) must use the same rule as the
+save it leads to, or its numbers and rows disagree with what the user can actually do. CKAN's rule is
+[`package_update`](https://github.com/ckan/ckan/blob/ckan-2.12.1/ckan/logic/auth/update.py#L15-L58), the same in 2.10, 2.11 and 2.12:
+
+- a dataset in an organisation: `update_dataset` there;
+- a dataset without an organisation: [`create_unowned_dataset` and `create_dataset_if_not_in_organization`, or
+  `create_dataset` in any organisation](https://github.com/ckan/ckan/blob/ckan-2.12.1/ckan/logic/auth/update.py#L34-L38);
+- otherwise, with `ckan.auth.allow_dataset_collaborators` on, a
+  [collaborator with capacity editor or admin](https://github.com/ckan/ckan/blob/ckan-2.12.1/ckan/logic/auth/update.py#L42-L48).
+
+Being allowed to edit must never widen what is shown. Who may *read* a dataset is decided separately, by permission
+labels ([`DefaultPermissionLabels`](https://github.com/ckan/ckan/blob/ckan-2.12.1/ckan/lib/plugins.py#L594-L637)). A private dataset without an
+organisation carries only `creator-<id>`, so only its creator and sysadmins may read it, even where others may edit
+unowned datasets. Such datasets exist: on 2.10 and 2.11, deleting an organisation
+[sets `owner_org` to NULL with plain SQL](https://github.com/ckan/ckan/blob/ckan-2.10.11/ckan/logic/action/delete.py#L404-L418) and leaves
+`private` as it was. CKAN also refuses to save them
+([`datasets_with_no_organization_cannot_be_private`](https://github.com/ckan/ckan/blob/ckan-2.12.1/ckan/logic/validators.py#L895-L923)), so a list
+that offers them can never be cleared. Because that SQL does not reindex, `package_show` keeps returning the old
+organisation from the search index, and a save of such a dataset fails until `ckan search-index rebuild`.
+
+If the list is built with SQL for speed, add the readability condition to every branch of the query (or check
+`package_show` per row), and test the cases: an editor of another organisation, a member, a collaborator as editor
+and as member, the creator of a private dataset whose organisation was deleted, and each config combination. Every
+write still goes through `package_patch` or `package_update` as the user, so CKAN's own check is the last word.
+
 ## Tests: CKAN's fixtures, on every version you claim
 
 - Use CKAN's pytest plugin (`--ckan-ini=test.ini`), its fixtures (`with_plugins`, `clean_db`, `clean_index`, `app`,
@@ -401,11 +429,27 @@ Checked against 2.10.11, 2.11.7 and 2.12.1, and earlier patch releases where nam
 - Core's `test-core.ini` sets
   [`WTF_CSRF_ENABLED = false`](https://github.com/ckan/ckan/blob/ckan-2.12.1/test-core.ini#L82) from 2.11.7 and in
   2.12, but not in 2.10.
+- Bootstrap is [5.1.3 in 2.10](https://github.com/ckan/ckan/blob/ckan-2.10.11/ckan/public/base/vendor/bootstrap/js/bootstrap.js#L2) and
+  [2.11](https://github.com/ckan/ckan/blob/ckan-2.11.7/ckan/public/base/vendor/bootstrap/js/bootstrap.js#L2), and
+  [5.3.8 in 2.12](https://github.com/ckan/ckan/blob/ckan-2.12.1/ckan/public/base/vendor/bootstrap/js/bootstrap.js#L2). Classes added in Bootstrap
+  5.2, such as `text-bg-*`, are missing from 2.10 and 2.11's CSS: a badge with `text-bg-warning` shows white text
+  on no background there. Use `bg-*` with a text colour class.
+- Select2 is [3.5.4 in 2.10](https://github.com/ckan/ckan/blob/ckan-2.10.11/ckan/public/base/vendor/select2/select2.js#L4) and 2.11, and
+  [4.1.0 in 2.12](https://github.com/ckan/ckan/blob/ckan-2.12.1/ckan/public/base/vendor/select2/select2.full.js#L2). Select2 3.5
+  [copies the `<select>`'s classes to its own box](https://github.com/ckan/ckan/blob/ckan-2.10.11/ckan/public/base/vendor/select2/select2.js#L320-L351),
+  so a `form-control` on a `data-module="autocomplete"` select draws a second frame and arrow. CKAN's own searchable
+  selects [have no class](https://github.com/ckan/ckan/blob/ckan-2.12.1/ckan/templates/package/snippets/package_basic_fields.html#L34).
 - CKAN pins rq
   [1.11.0 in 2.10](https://github.com/ckan/ckan/blob/ckan-2.10.11/requirements.txt#L124),
   [1.16.2 in 2.11](https://github.com/ckan/ckan/blob/ckan-2.11.7/requirements.txt#L125) and
   [2.10.0 in 2.12](https://github.com/ckan/ckan/blob/ckan-2.12.1/requirements.txt#L128). Code that uses rq directly
   runs against two different major APIs (rq 1 and rq 2).
+
+## Thanks
+
+To Blagoja Bozinovski, whose review of
+[ckanext-ai-connector](https://github.com/bjornhagstrom/ckanext-ai-connector/issues?q=is%3Aissue+author%3Ablagojabozinovski)
+made us go back to CKAN's source, and so started this list.
 
 ## License
 
